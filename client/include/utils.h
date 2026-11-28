@@ -20,15 +20,14 @@
 #ifndef UTILS_H
 #define	UTILS_H
 
-#define INITIAL_BUFFER_SIZE		128
 #define RCV_BUF_SIZE 		1024
 #define SEND_BUF_SIZE 		512
 #define DATA_BUF_SIZE 		256
 #define IP_ADDR_CHAR_COUNT	14	
 #define TCP_PORT 			"4242"
 #define IP_PREFIX 			"192.168.86."
-#define IP_SUFFIX_START		25
-#define IP_SUFFIX_END		35
+#define IP_SUFFIX_START		2
+#define IP_SUFFIX_END		255
 #define BASELINE_REQ_COUNT 	100
 #define REQ_COUNT_10 		10
 #define REQ_COUNT_25 		25

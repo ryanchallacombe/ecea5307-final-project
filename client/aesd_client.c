@@ -97,6 +97,7 @@ int main(int argc, char *argv[])
 
 	// show subscriber file path
 	printf("subscriber_file_path: %s\n\n", subscriber_file_path);
+	syslog(LOG_DEBUG, "subscriber_file_path: %s\n\n", subscriber_file_path); 
 
 	/************************* Signal handler setup *************************/
 	caught_signal = false; // Signal handler flag
@@ -156,10 +157,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    // setup buffer for reading the subscriber phone numbers
-    //int max_subscriber_ct = MAX_SUBSCRIBER_CT;
-    //int phone_number_char = PHONE_NUMBER_CHAR_CT;
-    //char subscriber_phone_numbers[max_subscriber_ct][phone_number_char];
+    // read the subscriber phone numbers
     char subscriber_phone_numbers[MAX_SUBSCRIBER_CT][PHONE_NUMBER_CHAR_CT];
     int num_read = 0;
     int subscriber_count = 0;
@@ -167,9 +165,8 @@ int main(int argc, char *argv[])
         if ( (num_read = readLine(fd, subscriber_phone_numbers[subscriber_count], PHONE_NUMBER_CHAR_CT)) == 0) {
             break;
         } 
-        printf("subscriber_phone_numbers[subscriber_count]: %s\n", subscriber_phone_numbers[subscriber_count]);
+        syslog(LOG_DEBUG, "Subscriber %i: %s\n", subscriber_count+1, subscriber_phone_numbers[subscriber_count]);
     } 
-    printf("subscriber_count: %i\n", subscriber_count);
     close(fd);
 
 	/************************* Socket *************************/
@@ -180,9 +177,11 @@ int main(int argc, char *argv[])
 
 	do {
 		printf("attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
+		syslog(LOG_DEBUG, "attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
 
 		if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
 			printf("*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);	
+			syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);	
 			connection_accepted = true;
 		}
 
@@ -190,14 +189,12 @@ int main(int argc, char *argv[])
 
 	} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ));
 
-	sleep(2);
-
+	// return if no connection is accepted
 	if ( !connection_accepted ) {
 		printf("failed to connect to any of the ip address / tcp ports in the list\n");
+		syslog(LOG_DEBUG, "failed to connect to any of the ip address / tcp ports in the list\n");
 		rtn_val = -1;
 		goto DONE;
-	} else {
-		printf("connected. sockfd = %i\n", sockfd);
 	}
 
 	// set socket back to blocking
@@ -252,9 +249,8 @@ int main(int argc, char *argv[])
 			printf("debounce_counter = %i\n", debounce_counter);
 			syslog(LOG_DEBUG, "****************\n");
 			syslog(LOG_DEBUG, "Querying for %i samples on axis %i\n", LOOP_REQ_COUNT, z_axis->axis);
-			syslog(LOG_DEBUG, "debounce_counter = %i\n", debounce_counter);
-			now = time(NULL);
-			syslog(LOG_DEBUG, "***** Current time: %s\n", ctime(&now));
+			//now = time(NULL);
+			//syslog(LOG_DEBUG, "***** Current time: %s\n", ctime(&now));
 
 			if (update_axis_vibe_stats(z_axis, LOOP_REQ_COUNT, sockfd, buffers) != 0) {
 				printf("error in update_axis_vibe_stats()\n");
@@ -263,10 +259,8 @@ int main(int argc, char *argv[])
 			}
 
 			// report values 
-			printf("mean_val = %.4f\n", z_axis->mean);
-			printf("stddev = %.4f\n", z_axis->stddev);
-			syslog(LOG_DEBUG, "mean_val = %.4f\n", z_axis->mean);
-			syslog(LOG_DEBUG, "stddev = %.4f\n", z_axis->stddev);
+			printf("Samples stats: mean = %.4f, stddev = %.4f\n", z_axis->mean, z_axis->stddev);
+			syslog(LOG_DEBUG, "Samples stats: mean = %.4f, stddev = %.4f\n", z_axis->mean, z_axis->stddev);
 
 			// if running, but data indicates it is not
 			if ( (D_RUN) & (z_stats.stddev <= baseline_stddev_ths) ) {
