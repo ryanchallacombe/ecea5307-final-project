@@ -35,6 +35,12 @@
 #define MAX_SUBSCRIBER_CT   		5
 #define PHONE_NUMBER_CHAR_CT   		11
 
+// sleep values
+#define SLEEP_SECS_SERVER_MONITOR_PASSIVE	10
+#define SLEEP_SECS_SERVER_MONITOR_ACTIVE	10
+#define SLEEP_SECS_DEBOUNCE_HOLD			2
+#define SLEEP_SECS_CONNECTION_RETRY_WAIT	300
+
 /**********************************
  *	Globals
  **********************************/
@@ -44,9 +50,10 @@ char *Q_IDN = "IDN?";
 char *R_IDN = "pico w"; // expected response to query
 char *Q_DATA = "DATA?";
 size_t numbytes;
-int g_passive_mon_sleep_secs = 10; // while loop sleep time for when machine is OFF
-int g_active_mon_sleep_secs = 10;  // while loop sleep time for when machine is ON
-int g_debounce_sleep_secs = 2;
+uint g_passive_mon_sleep_secs = SLEEP_SECS_SERVER_MONITOR_PASSIVE; // while loop sleep time for when machine is OFF
+uint g_active_mon_sleep_secs = SLEEP_SECS_SERVER_MONITOR_ACTIVE;  // while loop sleep time for when machine is ON
+uint g_debounce_sleep_secs = SLEEP_SECS_DEBOUNCE_HOLD;
+uint g_conn_retry_sleep_secs = SLEEP_SECS_CONNECTION_RETRY_WAIT;
 bool D_RUN = false;				   // 'dryer running' flag
 
 // textbelt / messaging
@@ -98,6 +105,32 @@ int main(int argc, char *argv[])
 	// show subscriber file path
 	printf("subscriber_file_path: %s\n\n", subscriber_file_path);
 	syslog(LOG_DEBUG, "subscriber_file_path: %s\n\n", subscriber_file_path); 
+
+	/**************** SET INITIAL VIBE THRESHOLD FOR SYSTEM ****************/
+
+	// report hardcoded vibration stats based on experimental data
+	syslog(LOG_DEBUG, "baseline mean_val = %.4fg\n", baseline_z_mean);
+	syslog(LOG_DEBUG, "baseline stddev = %.4fg\n", baseline_z_stddev);
+	syslog(LOG_DEBUG, "stddev threshold =  %.4fg\n", baseline_stddev_ths);
+	/* establish an out-of-bounds threshold to use for filtering out extreme events */
+	/* This filters out the closing of the dryer door for example */
+	syslog(LOG_DEBUG, "OOB stddev threshold set to: %.4fg\n", OOB_ths);
+	syslog(LOG_DEBUG, "*** Baseline setup completed ****\n\n\n");
+
+	/**************** MISC SETUP ****************/
+	// setup axis stats for loop here
+	struct AxisStats z_stats = {0};
+	struct AxisStats *z_axis = &z_stats;
+	z_axis->axis = 3;
+
+	// setup vars for loop
+	int loop_sleep_secs = g_passive_mon_sleep_secs;
+
+	/************************* SOCKET SETUP *************************/
+	int poll_timeout_ms = 1000;
+	bool connection_accepted = false;
+	int loop_count = 0;
+	int sockfd;
 
 	/************************* Signal handler setup *************************/
 	caught_signal = false; // Signal handler flag
@@ -169,178 +202,162 @@ int main(int argc, char *argv[])
     } 
     close(fd);
 
-	/************************* Socket *************************/
-	int poll_timeout_ms = 1000;
-	bool connection_accepted = false;
-	int loop_count = 0;
-	int sockfd;
+	/**************** PROGRAM LOOP ****************/
 
-	do {
-		printf("attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
-		syslog(LOG_DEBUG, "attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
-
-		if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
-			printf("*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);	
-			syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);	
-			connection_accepted = true;
-		}
-
-		loop_count++;
-
-	} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ));
-
-	// return if no connection is accepted
-	if ( !connection_accepted ) {
-		printf("failed to connect to any of the ip address / tcp ports in the list\n");
-		syslog(LOG_DEBUG, "failed to connect to any of the ip address / tcp ports in the list\n");
-		rtn_val = -1;
-		goto DONE;
-	}
-
-	// set socket back to blocking
-    int flags = fcntl(sockfd, F_GETFL);
-    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
-
-	/************************* INITIAL COMMS *************************/
-
-	// query for ID
-	if ((rtn_val = sock_send_chars(sockfd, buffers, Q_IDN)) == -1)
-	{
-		goto DONE;
-	}
-
-	if ((rtn_val = sock_recv_chars(sockfd, buffers)) == -1)
-	{
-		goto DONE;
-	}
-
-	printf("Recieved from server: %s\n", buffers->recv_buffer);
-
-	/**************** SET INITIAL VIBE THRESHOLD FOR SYSTEM ****************/
-
-	// report hardcoded vibration stats based on experimental data
-	syslog(LOG_DEBUG, "baseline mean_val = %.4fg\n", baseline_z_mean);
-	syslog(LOG_DEBUG, "baseline stddev = %.4fg\n", baseline_z_stddev);
-	syslog(LOG_DEBUG, "stddev threshold =  %.4fg\n", baseline_stddev_ths);
-	/* establish an out-of-bounds threshold to use for filtering out extreme events */
-	/* This filters out the closing of the dryer door for example */
-	syslog(LOG_DEBUG, "OOB stddev threshold set to: %.4fg\n", OOB_ths);
-	syslog(LOG_DEBUG, "*** Baseline setup completed ****\n\n\n");
-
-	/**************** LOOP  ****************/
-
-	// setup axis stats for loop here
-	struct AxisStats z_stats = {0};
-	struct AxisStats *z_axis = &z_stats;
-	z_axis->axis = 3;
-
-	// setup vars for loop
-	int loop_sleep_secs = g_passive_mon_sleep_secs;
-
-	while (!caught_signal)
-	{
-
-		/**************** UPDATE VIBE STATS  ****************/
-		int debounce_counter = 0;
-		do 
+	while (!caught_signal) 
 		{
-			printf("****************\n");
-			printf("Querying for %i samples on axis %i\n", LOOP_REQ_COUNT, z_axis->axis);
-			printf("debounce_counter = %i\n", debounce_counter);
-			syslog(LOG_DEBUG, "****************\n");
-			syslog(LOG_DEBUG, "Querying for %i samples on axis %i\n", LOOP_REQ_COUNT, z_axis->axis);
-			//now = time(NULL);
-			//syslog(LOG_DEBUG, "***** Current time: %s\n", ctime(&now));
 
-			if (update_axis_vibe_stats(z_axis, LOOP_REQ_COUNT, sockfd, buffers) != 0) {
-				printf("error in update_axis_vibe_stats()\n");
-				rtn_val = -1;
-				goto DONE;
-			}
+		/**************** SEVER CONNECTION LOOP ****************/
+		// loop until connected to the pico server
+		while ( (!connection_accepted) & (!caught_signal) ) 
+		{
+			do {
+				syslog(LOG_DEBUG, "attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
 
-			// report values 
-			printf("Samples stats: mean = %.4f, stddev = %.4f\n", z_axis->mean, z_axis->stddev);
-			syslog(LOG_DEBUG, "Samples stats: mean = %.4f, stddev = %.4f\n", z_axis->mean, z_axis->stddev);
+				if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
+					// connection successful. set socket back to blocking
+				    int flags = fcntl(sockfd, F_GETFL);
+				    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
 
-			// if running, but data indicates it is not
-			if ( (D_RUN) & (z_stats.stddev <= baseline_stddev_ths) ) {
-				debounce_counter++;
-				sleep(g_debounce_sleep_secs);
-			} else
-			// if not running, but data inidicates it is running
-			if ( (!D_RUN) & (z_stats.stddev > baseline_stddev_ths) ) {
-				printf("**** stddev %.4fg exceeds threshold %.4fg ****\n\n", z_axis->stddev, baseline_stddev_ths);
-				debounce_counter++;
-				sleep(g_debounce_sleep_secs);
-			} else { 	
-				// data does not indicate a state change
-				debounce_counter = 0;
-			}
-
-			
-
-		} while ((debounce_counter > 0) & (debounce_counter < STATE_CHANGE_DEBOUNCE_COUNT));
-
-		// Change state if needed
-		if (debounce_counter == STATE_CHANGE_DEBOUNCE_COUNT) {
-			
-			if (D_RUN) {		// running but state needs to change to not running
-				D_RUN = false;
-				loop_sleep_secs = g_passive_mon_sleep_secs;
-
-				// send textbelt call here ... dryer done
-				now = time(NULL);
-				now_str = ctime(&now);
-				strncpy(text_msg, dryer_stop_msg, strlen(dryer_stop_msg));
-				strncpy(text_msg + strlen(dryer_stop_msg), now_str, strlen(now_str));
-				if (SEND_TEXTBELT_REQ) {
-					for(int i = 0; i < subscriber_count; i++) {
-						exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
+					// query device ID to ensure we are connected to correct device
+					if ((rtn_val = sock_send_chars(sockfd, buffers, Q_IDN)) == -1) {
+						break;
 					}
+
+					if ((rtn_val = sock_recv_chars(sockfd, buffers)) == -1) {
+						break;
+					}
+					// todo: check if correct response recieved
+					syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);
+					syslog(LOG_DEBUG, "Recieved from server: %s\n", buffers->recv_buffer);	
+					connection_accepted = true;
 				}
 
-				printf("***************** Dryer stopped\n");
-				syslog(LOG_DEBUG, "***************** Dryer stopped\n");
-				now = time(NULL);
-				syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
+				loop_count++;
 
-			} else {			// not running but state needs to change to running	
-				D_RUN = true;
-				loop_sleep_secs = g_active_mon_sleep_secs;
+			} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ) & (!caught_signal) );
 
-				// send textbelt call here ... dryer started
-				now = time(NULL);
-				now_str = ctime(&now);
-				strncpy(text_msg, dryer_start_msg, strlen(dryer_start_msg));
-				strncpy(text_msg + strlen(dryer_start_msg), now_str, strlen(now_str));
-				if (SEND_TEXTBELT_REQ) {
-					for(int i = 0; i < subscriber_count; i++) {
-						exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
-					}	
-				}
-
-				printf("******* Dryer started\n");
-				syslog(LOG_DEBUG, "***************** Dryer started\n");
-				now = time(NULL);
-				syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
+			// notify if no connection is accepted
+			if ( !connection_accepted ) {
+				syslog(LOG_DEBUG, "failed to connect to any of the ip address / tcp ports in the list\n");
+				syslog(LOG_DEBUG, "sleeping for %i before next connection retry\n", g_conn_retry_sleep_secs);
+				sleep(g_conn_retry_sleep_secs);
 			}
 
-		} else {
-			// not a stand change 
-			if (D_RUN) {
-				printf("Dryer is still running\n");
-				syslog(LOG_DEBUG, "Dryer is still running\n");
-			} 
-		}
 
-		/**************** SLEEP ****************/
-		sleep(loop_sleep_secs);
+		}	// server connection while loop
 
-	} // while
+		/**************** DATA QUERY LOOP  ****************/
+
+		// set sleeo value
+		loop_sleep_secs = g_passive_mon_sleep_secs;
+
+		/// this condition should also include a flag that indicates a connection was lost
+		while (!caught_signal)
+		{
+
+			/**************** UPDATE VIBE STATS  ****************/
+			int debounce_counter = 0;
+			do 
+			{
+
+				syslog(LOG_DEBUG, "****************\n");
+				syslog(LOG_DEBUG, "Querying for %i samples on axis %i\n", LOOP_REQ_COUNT, z_axis->axis);
+				syslog(LOG_DEBUG, "debounce_counter = %i\n", debounce_counter);
+				now = time(NULL);
+				syslog(LOG_DEBUG, "***** Current time: %s\n", ctime(&now));
+
+				if (update_axis_vibe_stats(z_axis, LOOP_REQ_COUNT, sockfd, buffers) != 0) {
+					syslog(LOG_ERR, "error in update_axis_vibe_stats()\n");
+					close(sockfd);
+					break;
+				}
+
+				// report values 
+				syslog(LOG_DEBUG, "Samples stats: mean = %.4f, stddev = %.4f\n", z_axis->mean, z_axis->stddev);
+
+				// if running, but data indicates it is not
+				if ( (D_RUN) & (z_stats.stddev <= baseline_stddev_ths) ) {
+					debounce_counter++;
+					sleep(g_debounce_sleep_secs);
+				} else
+				// if not running, but data inidicates it is running
+				if ( (!D_RUN) & (z_stats.stddev > baseline_stddev_ths) ) {
+					printf("**** stddev %.4fg exceeds threshold %.4fg ****\n\n", z_axis->stddev, baseline_stddev_ths);
+					debounce_counter++;
+					sleep(g_debounce_sleep_secs);
+				} else { 	
+					// data does not indicate a state change
+					debounce_counter = 0;
+				}
+
+				
+
+			} while ((debounce_counter > 0) & (debounce_counter < STATE_CHANGE_DEBOUNCE_COUNT));
+
+			// Change state if needed
+			if (debounce_counter == STATE_CHANGE_DEBOUNCE_COUNT) {
+				
+				if (D_RUN) {		// running but state needs to change to not running
+					D_RUN = false;
+					loop_sleep_secs = g_passive_mon_sleep_secs;
+
+					// send textbelt call here ... dryer done
+					now = time(NULL);
+					now_str = ctime(&now);
+					strncpy(text_msg, dryer_stop_msg, strlen(dryer_stop_msg));
+					strncpy(text_msg + strlen(dryer_stop_msg), now_str, strlen(now_str));
+					if (SEND_TEXTBELT_REQ) {
+						for(int i = 0; i < subscriber_count; i++) {
+							exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
+						}
+					}
+
+					printf("***************** Dryer stopped\n");
+					syslog(LOG_DEBUG, "***************** Dryer stopped\n");
+					now = time(NULL);
+					syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
+
+				} else {			// not running but state needs to change to running	
+					D_RUN = true;
+					loop_sleep_secs = g_active_mon_sleep_secs;
+
+					// send textbelt call here ... dryer started
+					now = time(NULL);
+					now_str = ctime(&now);
+					strncpy(text_msg, dryer_start_msg, strlen(dryer_start_msg));
+					strncpy(text_msg + strlen(dryer_start_msg), now_str, strlen(now_str));
+					if (SEND_TEXTBELT_REQ) {
+						for(int i = 0; i < subscriber_count; i++) {
+							exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
+						}	
+					}
+
+					printf("******* Dryer started\n");
+					syslog(LOG_DEBUG, "***************** Dryer started\n");
+					now = time(NULL);
+					syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
+				}
+
+			} else {
+				// not a state change 
+				if (D_RUN) {
+					printf("Dryer is still running\n");
+					syslog(LOG_DEBUG, "Dryer is still running\n");
+				} 
+			}
+
+			/**************** SLEEP ****************/
+			sleep(loop_sleep_secs);
+
+		} // data query while loop
+
+	} // program while loop
+
 
 	/**************** Cleanup and Exit ****************/
 
-DONE:
+//DONE:
 
 	close(sockfd);
 
