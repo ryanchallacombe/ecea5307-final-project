@@ -39,13 +39,6 @@ extern float OOB_ths;
         *buf = ptr to struct Buffers which are used to buffer data from and to the pico
 
     returns:
-            1 = stddev of vibration measurements exceeds threshold
-            0 = stddev of vibration measurements is below threshold
-            -1 = error / function failure
-
-    update_axis_vibe_stats()
-
-    returns:
             0 = function successfully update stats for axis
             -1 = error / function failure
 */
@@ -61,29 +54,29 @@ int update_axis_vibe_stats(struct AxisStats *axis_stats, int samples, int fd, st
         {
             OOB_flag = false;
             // query for data
-            if ((rtn_val = sock_send_data_req(fd, buf, Q_DATA, axis_stats->axis, 1)) == -1)
-            {
-                return rtn_val;
+            if ((rtn_val = sock_send_data_req(fd, buf, Q_DATA, axis_stats->axis, 1)) == -1) {
+                break;
             }
 
             // recieve
-            if ((rtn_val = sock_recv_data(fd, buf)) == -1)
-            {
-                return rtn_val;
+            if ((rtn_val = sock_recv_data(fd, buf)) == -1) {
+                break;
             }
             // printf("loop i = %i, received %i bytes\n", i, buffers->data_bytes);
             recv_values[i] = *buf->data_buffer;
             // printf("Recieved: %.4f\n", recv_values[i]);
-            if (recv_values[i] > OOB_ths)
-            {
-                printf("\n***OOB value received: %.4fg\n\n", recv_values[i]);
+            if (recv_values[i] > OOB_ths) {
+                syslog(LOG_DEBUG, "\n***OOB value received: %.4fg\n\n", recv_values[i]);
                 OOB_flag = true;
                 break;
             }
-        }
-    } while (OOB_flag);
 
-    calc_stats(recv_values, samples, axis_stats);
+        }
+    } while ( OOB_flag & (rtn_val==0) );
+
+    if (rtn_val==0) {
+        calc_stats(recv_values, samples, axis_stats);
+    }
 
     return rtn_val;
 }
@@ -117,15 +110,14 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
     // getaddrinfo call
     if ((ret = getaddrinfo(server_ip, tcp_port, &hints, &servinfo)) != 0)
     {
-        // log error
-        printf("getaddrinfo() call error: %s\n", gai_strerror(ret));
+        syslog(LOG_ERR, "getaddrinfo() call error: %s\n", gai_strerror(ret));
         return -1;
     }
 
     // socket call
     if ((sockfd = socket(servinfo->ai_family, servinfo->ai_socktype, servinfo->ai_protocol)) == -1)
     {
-        printf("socket() call error: %s\n", strerror(errno));
+        syslog(LOG_ERR, "socket() call error: %s\n", strerror(errno));
         return -1;
     }
 
@@ -171,9 +163,13 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
     int numbytes = send(sockfd, Q_IDN, strlen(Q_IDN), 0);
     if (numbytes == -1)
     {
-        printf("error in try_server_connect() in send() call: %s\n", strerror(errno));
+        syslog(LOG_ERR, "error in try_server_connect() in send() call: %s\n", strerror(errno));
         return -1;
     }
+
+    // set socket back to blocking
+    flags = fcntl(sockfd, F_GETFL);
+    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
 
     return sockfd;
 }
@@ -216,7 +212,6 @@ void build_ipv4_addr_array(char *pfx, int suf_start, int suf_end, char target_ip
 
         strncpy(target_ip[i - suf_start], pfx, pfx_count);
         strncpy(target_ip[i - suf_start] + pfx_count, idx_str, idx_str_count);
-        //printf("target_ip[i - suf_start]: %s\n", target_ip[i - suf_start]);
     }
 
 }
@@ -242,7 +237,7 @@ int sock_recv_chars(int fd, struct Buffers *buf)
     int numbytes = recv(sockfd, buf->recv_buffer, RCV_BUF_SIZE, 0);
     if (numbytes == -1)
     {
-        printf("error in sock_recv_chars() in recv() call: %s\n", strerror(errno));
+        syslog(LOG_ERR, "error in sock_recv_chars() in recv() call: %s\n", strerror(errno));
         return -1;
     }
 
@@ -274,7 +269,7 @@ int sock_recv_data(int fd, struct Buffers *buf)
     int numbytes = recv(sockfd, buf->data_buffer, DATA_BUF_SIZE, 0);
     if (numbytes == -1)
     {
-        printf("error in sock_recv_data() in recv() call: %s\n", strerror(errno));
+        syslog(LOG_ERR, "error in sock_recv_data() in recv() call: %s\n", strerror(errno));
         return -1;
     }
 
@@ -305,7 +300,7 @@ int sock_send_chars(int fd, struct Buffers *buf, char *msg)
     int numbytes = send(sockfd, buf->send_buffer, buf->send_len, 0);
     if (numbytes == -1)
     {
-        printf("error in sock_send_chars() in send() call: %s\n", strerror(errno));
+        syslog(LOG_ERR, "error in sock_send_chars() in send() call: %s\n", strerror(errno));
         return -1;
     }
 
@@ -350,7 +345,6 @@ int sock_send_data_req(int fd, struct Buffers *buf, char *msg, int axis, int cou
     suf[0] = axis + '0';
     suf[1] = ',';
     suf[2] = count + '0';
-    // printf("Requesting <axis> #%i with <count> %i\n", axis, count);
 
     // now build the full message
     int msg_count = strlen(msg);
@@ -361,7 +355,6 @@ int sock_send_data_req(int fd, struct Buffers *buf, char *msg, int axis, int cou
     char str_full_msg[full_msg_count + 1];
     strncpy(str_full_msg, full_msg, full_msg_count);
     str_full_msg[full_msg_count] = '\0';
-    // printf("str_full_msg: %s\n", str_full_msg);
 
     // build message
     strncpy(buf->send_buffer, full_msg, strlen(full_msg));
@@ -373,7 +366,7 @@ int sock_send_data_req(int fd, struct Buffers *buf, char *msg, int axis, int cou
     int numbytes = send(sockfd, buf->send_buffer, buf->send_len, 0);
     if (numbytes == -1)
     {
-        printf("error in sock_esnd_chars() in send() call: %s\n", strerror(errno));
+        syslog(LOG_ERR, "error in sock_esnd_chars() in send() call: %s\n", strerror(errno));
         return -1;
     }
 
@@ -399,7 +392,6 @@ void calc_stats(float *buf, int count, struct AxisStats *ax_stats)
     }
     mean_val = sum / count;
     ax_stats->mean = mean_val;
-    // printf("mean_val = %.4f\n", ax_stats->mean);
 
     // calculate standard deviation
     float stddev = 0;
@@ -414,7 +406,6 @@ void calc_stats(float *buf, int count, struct AxisStats *ax_stats)
     stddev = temp_sum / (count - 1);
     stddev = sqrtf(stddev);
     ax_stats->stddev = stddev;
-    // printf("stddev = %.4f\n", stddev);
 
     return;
 }
@@ -435,15 +426,14 @@ int exec_textbelt_call(char *script_fullpath, char *msg, char *phonenumber) {
 		return 1;
 	} else if (pid == 0) {                              // code executes in child pid
         if (execv(script_fullpath, cmd) == -1) {		// execv error
-            perror("EXECV error"); 
-            printf("script_fullpath: %s\n", script_fullpath);
+            syslog(LOG_ERR, "EXECV error: %s\n", strerror(errno)); 
+            syslog(LOG_ERR, "script_fullpath: %s\n", script_fullpath);
             exit(EXIT_FAILURE);
         }
     }
 
     waitpid(pid, &status, 0) ;
     if (! WIFEXITED(status)) {
-        //printf("Parent: Child terminated abnormally (e.g., crashed or killed by signal).\n");
         return 1;
     }
 

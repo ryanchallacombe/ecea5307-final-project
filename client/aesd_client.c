@@ -11,6 +11,13 @@
 ** Usage: >> aesd_client <optional -d for daemon mode>
 */
 
+/*** to clear syslog
+ * sudo truncate -s 0 /var/log/syslog
+
+   To monitor syslog
+ * sudo tail -f /var/log/syslog
+ * */
+
 #include "include/utils.h"
 
 /**********************************
@@ -58,7 +65,6 @@ bool D_RUN = false;				   // 'dryer running' flag
 
 // textbelt / messaging
 char *textbelt_script_fullpath = TB_SCRIPT_PATH;
-char *phonenumber = "9137355704";
 char *dryer_start_msg = "Dryer started ";
 char *dryer_stop_msg = "Dryer stopped ";
 char *now_str;
@@ -125,6 +131,7 @@ int main(int argc, char *argv[])
 
 	// setup vars for loop
 	int loop_sleep_secs = g_passive_mon_sleep_secs;
+	int debounce_counter = 0;
 
 	/************************* SOCKET SETUP *************************/
 	int poll_timeout_ms = 1000;
@@ -139,14 +146,12 @@ int main(int argc, char *argv[])
 	memset(&new_action, 0, sizeof(struct sigaction));
 	new_action.sa_handler = signal_handler;
 
-	if (sigaction(SIGTERM, &new_action, NULL) != 0)
-	{
-		printf("Error %d (%s) registering for SIGTERM", errno, strerror(errno));
+	if (sigaction(SIGTERM, &new_action, NULL) != 0) {
+		syslog(LOG_ERR, "Error %d (%s) registering for SIGTERM", errno, strerror(errno));
 		return -1;
 	}
-	if (sigaction(SIGINT, &new_action, NULL))
-	{
-		printf("Error %d (%s) registering for SIGINT", errno, strerror(errno));
+	if (sigaction(SIGINT, &new_action, NULL)) {
+		syslog(LOG_ERR, "Error %d (%s) registering for SIGINT", errno, strerror(errno));
 		return -1;
 	}
 
@@ -205,42 +210,49 @@ int main(int argc, char *argv[])
 	/**************** PROGRAM LOOP ****************/
 
 	while (!caught_signal) 
-		{
-
+	{
+		
 		/**************** SEVER CONNECTION LOOP ****************/
 		// loop until connected to the pico server
 		while ( (!connection_accepted) & (!caught_signal) ) 
 		{
-			do {
+			loop_count = 0;
+
+			do 
+			{
 				syslog(LOG_DEBUG, "attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
 
 				if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
-					// connection successful. set socket back to blocking
-				    int flags = fcntl(sockfd, F_GETFL);
-				    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
-
+					// connection successful
 					// query device ID to ensure we are connected to correct device
 					if ((rtn_val = sock_send_chars(sockfd, buffers, Q_IDN)) == -1) {
 						break;
 					}
-
 					if ((rtn_val = sock_recv_chars(sockfd, buffers)) == -1) {
 						break;
 					}
+
 					// todo: check if correct response recieved
 					syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);
 					syslog(LOG_DEBUG, "Recieved from server: %s\n", buffers->recv_buffer);	
-					connection_accepted = true;
+
+					// continue loop if expected response to ID query is not received
+					if ( strncmp(buffers->recv_buffer, R_IDN, 6) ) {
+						syslog(LOG_DEBUG, "Unexpected response recieved. Disconnecting from this device.\n");
+						close(sockfd);
+					} else {
+						connection_accepted = true;
+					}
 				}
 
 				loop_count++;
 
 			} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ) & (!caught_signal) );
 
-			// notify if no connection is accepted
+			// if no connection is accepted, sleep
 			if ( !connection_accepted ) {
 				syslog(LOG_DEBUG, "failed to connect to any of the ip address / tcp ports in the list\n");
-				syslog(LOG_DEBUG, "sleeping for %i before next connection retry\n", g_conn_retry_sleep_secs);
+				syslog(LOG_DEBUG, "sleeping for %i seconds before next connection retry\n", g_conn_retry_sleep_secs);
 				sleep(g_conn_retry_sleep_secs);
 			}
 
@@ -252,24 +264,22 @@ int main(int argc, char *argv[])
 		// set sleeo value
 		loop_sleep_secs = g_passive_mon_sleep_secs;
 
-		/// this condition should also include a flag that indicates a connection was lost
-		while (!caught_signal)
+		while ( !caught_signal & connection_accepted )
 		{
 
 			/**************** UPDATE VIBE STATS  ****************/
-			int debounce_counter = 0;
+			debounce_counter = 0;
 			do 
 			{
 
 				syslog(LOG_DEBUG, "****************\n");
 				syslog(LOG_DEBUG, "Querying for %i samples on axis %i\n", LOOP_REQ_COUNT, z_axis->axis);
 				syslog(LOG_DEBUG, "debounce_counter = %i\n", debounce_counter);
-				now = time(NULL);
-				syslog(LOG_DEBUG, "***** Current time: %s\n", ctime(&now));
 
-				if (update_axis_vibe_stats(z_axis, LOOP_REQ_COUNT, sockfd, buffers) != 0) {
-					syslog(LOG_ERR, "error in update_axis_vibe_stats()\n");
+				// if there is a query error, assume the server closed the connection
+				if ( update_axis_vibe_stats(z_axis, LOOP_REQ_COUNT, sockfd, buffers) != 0) {
 					close(sockfd);
+					connection_accepted = false;
 					break;
 				}
 
@@ -283,16 +293,13 @@ int main(int argc, char *argv[])
 				} else
 				// if not running, but data inidicates it is running
 				if ( (!D_RUN) & (z_stats.stddev > baseline_stddev_ths) ) {
-					printf("**** stddev %.4fg exceeds threshold %.4fg ****\n\n", z_axis->stddev, baseline_stddev_ths);
+					syslog(LOG_DEBUG, "**** stddev %.4fg exceeds threshold %.4fg ****\n\n", z_axis->stddev, baseline_stddev_ths);
 					debounce_counter++;
 					sleep(g_debounce_sleep_secs);
 				} else { 	
 					// data does not indicate a state change
 					debounce_counter = 0;
 				}
-
-				
-
 			} while ((debounce_counter > 0) & (debounce_counter < STATE_CHANGE_DEBOUNCE_COUNT));
 
 			// Change state if needed
@@ -312,12 +319,7 @@ int main(int argc, char *argv[])
 							exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
 						}
 					}
-
-					printf("***************** Dryer stopped\n");
 					syslog(LOG_DEBUG, "***************** Dryer stopped\n");
-					now = time(NULL);
-					syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
-
 				} else {			// not running but state needs to change to running	
 					D_RUN = true;
 					loop_sleep_secs = g_active_mon_sleep_secs;
@@ -332,23 +334,21 @@ int main(int argc, char *argv[])
 							exec_textbelt_call(textbelt_script_fullpath, text_msg, subscriber_phone_numbers[i]);	
 						}	
 					}
-
-					printf("******* Dryer started\n");
 					syslog(LOG_DEBUG, "***************** Dryer started\n");
-					now = time(NULL);
-					syslog(LOG_DEBUG, "***** Current time: %s\n\n\n", ctime(&now));	
 				}
 
 			} else {
 				// not a state change 
 				if (D_RUN) {
-					printf("Dryer is still running\n");
 					syslog(LOG_DEBUG, "Dryer is still running\n");
 				} 
 			}
 
 			/**************** SLEEP ****************/
-			sleep(loop_sleep_secs);
+
+			if ( !caught_signal & connection_accepted ) {
+				sleep(loop_sleep_secs);
+			}
 
 		} // data query while loop
 
@@ -364,12 +364,10 @@ int main(int argc, char *argv[])
 	if (caught_signal == true)
 	{
 		syslog(LOG_DEBUG, "Caught signal, exiting\n");
-		printf("Caught signal, exiting\n");
 	}
 
 	/* Let user know program is ending */
 	syslog(LOG_DEBUG, "***** Exiting program %s with return value: %d\n", prog_name, rtn_val);
-	printf("***** Exiting program %s with return value: %d\n", prog_name, rtn_val);
 
 	return rtn_val;
 }
