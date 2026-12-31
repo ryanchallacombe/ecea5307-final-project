@@ -27,7 +27,7 @@
 #define TCP_PORT 			"4242"
 #define IP_PREFIX 			"192.168.86."
 #define IP_SUFFIX_START		2
-#define IP_SUFFIX_END		255
+#define IP_SUFFIX_END		40
 #define BASELINE_REQ_COUNT 	100
 #define REQ_COUNT_10 		10
 #define REQ_COUNT_25 		25

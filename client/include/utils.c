@@ -135,7 +135,9 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
     // connect() call
     ret = connect(sockfd, servinfo->ai_addr, servinfo->ai_addrlen);
     if ( ret == 0 ){
-        // connected immediately
+        // connected immediately, set socket back to blocking and return
+        flags = fcntl(sockfd, F_GETFL);
+        fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
         return sockfd;      
     }
     freeaddrinfo(servinfo);
@@ -156,20 +158,20 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
         return -1;
     }
     
+    // set socket back to blocking
+    flags = fcntl(sockfd, F_GETFL);
+    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
+
     /*****
     * Test if a send call works
     * This fixes an issue seen on the RPI where connection was successful to ip addr that we not there for some reason
-    */
+    */  
     int numbytes = send(sockfd, Q_IDN, strlen(Q_IDN), 0);
     if (numbytes == -1)
     {
         syslog(LOG_ERR, "error in try_server_connect() in send() call: %s\n", strerror(errno));
         return -1;
     }
-
-    // set socket back to blocking
-    flags = fcntl(sockfd, F_GETFL);
-    fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
 
     return sockfd;
 }

@@ -220,7 +220,7 @@ int main(int argc, char *argv[])
 
 			do 
 			{
-				syslog(LOG_DEBUG, "attempting connection to %s on port %s\n", target_ip[loop_count], TCP_PORT);
+				syslog(LOG_DEBUG, "attempting connection to %s on port %s .\n", target_ip[loop_count], TCP_PORT);
 
 				if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
 					// connection successful
@@ -245,10 +245,13 @@ int main(int argc, char *argv[])
 					}
 				}
 
+				syslog(LOG_DEBUG, "in do/while: connection_accepted = %d\n", connection_accepted);
 				loop_count++;
 
 			} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ) & (!caught_signal) );
 
+			syslog(LOG_DEBUG, "** after do/while: connection_accepted = %d, loop_count = %i\n", connection_accepted, loop_count);
+			
 			// if no connection is accepted, sleep
 			if ( !connection_accepted ) {
 				syslog(LOG_DEBUG, "failed to connect to any of the ip address / tcp ports in the list\n");
