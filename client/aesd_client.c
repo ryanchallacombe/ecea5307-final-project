@@ -28,7 +28,7 @@
 // how many samples to request from the pico	
 #define LOOP_REQ_COUNT 					REQ_COUNT_10
 // confirm (debounce) state changes this many times
-#define STATE_CHANGE_DEBOUNCE_COUNT		3
+#define STATE_CHANGE_DEBOUNCE_COUNT		5
 
 // textbelt bash script
 #ifndef TB_SCRIPT_PATH
@@ -224,16 +224,23 @@ int main(int argc, char *argv[])
 
 				if ( (sockfd = try_server_connect(target_ip[loop_count], TCP_PORT, poll_timeout_ms)) != -1) {
 					// connection successful
+					syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);
+
 					// query device ID to ensure we are connected to correct device
 					if ((rtn_val = sock_send_chars(sockfd, buffers, Q_IDN)) == -1) {
-						break;
+						close(sockfd);
+						syslog(LOG_ERR, "Error in sock_send_chars(). Continuing server connection loop. \n");
+						loop_count++;
+						continue;
 					}
 					if ((rtn_val = sock_recv_chars(sockfd, buffers)) == -1) {
-						break;
+						close(sockfd);
+						syslog(LOG_ERR, "Error in sock_recv_chars(). Continuing server connection loop. \n");
+						loop_count++;
+						continue;
 					}
 
-					// todo: check if correct response recieved
-					syslog(LOG_DEBUG, "*** IP addr %s accepted connection on port %s ***\n", target_ip[loop_count], TCP_PORT);
+					// check if correct response recieved
 					syslog(LOG_DEBUG, "Recieved from server: %s\n", buffers->recv_buffer);	
 
 					// continue loop if expected response to ID query is not received
@@ -245,12 +252,12 @@ int main(int argc, char *argv[])
 					}
 				}
 
-				syslog(LOG_DEBUG, "in do/while: connection_accepted = %d\n", connection_accepted);
+				//syslog(LOG_DEBUG, "in do/while: connection_accepted = %d\n", connection_accepted);
 				loop_count++;
 
 			} while ( (!connection_accepted) & ( loop_count <= (suf_end - suf_start) ) & (!caught_signal) );
 
-			syslog(LOG_DEBUG, "** after do/while: connection_accepted = %d, loop_count = %i\n", connection_accepted, loop_count);
+			//syslog(LOG_DEBUG, "** after do/while: connection_accepted = %d, loop_count = %i\n", connection_accepted, loop_count);
 			
 			// if no connection is accepted, sleep
 			if ( !connection_accepted ) {
@@ -258,7 +265,6 @@ int main(int argc, char *argv[])
 				syslog(LOG_DEBUG, "sleeping for %i seconds before next connection retry\n", g_conn_retry_sleep_secs);
 				sleep(g_conn_retry_sleep_secs);
 			}
-
 
 		}	// server connection while loop
 

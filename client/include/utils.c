@@ -125,6 +125,7 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
     if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) != 0)
     {
         perror("setsockopt");
+        close(sockfd);
         return -1;
     }
 
@@ -170,6 +171,7 @@ int try_server_connect(char *server_ip, char *tcp_port, int timeout_ms) {
     if (numbytes == -1)
     {
         syslog(LOG_ERR, "error in try_server_connect() in send() call: %s\n", strerror(errno));
+        close(sockfd);
         return -1;
     }
 
